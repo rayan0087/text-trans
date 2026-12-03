@@ -1,9 +1,23 @@
-export type AIProvider = 'deepgram' | 'gemini' | 'groq' | 'openai';
+export type AIProvider = 'colab' | 'deepgram' | 'gemini' | 'groq' | 'openai';
 
 export interface AISettings {
   provider: AIProvider;
   apiKey: string;
+  baseUrl?: string;
   customModel?: string;
+}
+
+export interface ColabHealthInfo {
+  status: string;
+  provider: string;
+  device: string;
+  compute_type: string;
+  gpu_name: string | null;
+  vram_total_mb: number | null;
+  whisper_model: string;
+  model_loaded: boolean;
+  ollama_available: boolean;
+  ollama_models: string[];
 }
 
 export interface WhisperSegmentTiming {
@@ -20,6 +34,13 @@ export interface AIResponse {
 }
 
 export const DEFAULT_MODELS: Record<AIProvider, string[]> = {
+  colab: [
+    'large-v3-turbo',
+    'large-v3',
+    'medium',
+    'small',
+    'base',
+  ],
   deepgram: [
     'nova-2',
   ],
@@ -44,10 +65,41 @@ export const DEFAULT_MODELS: Record<AIProvider, string[]> = {
   ],
 };
 
+export function resolveColabBaseUrl(baseUrl?: string): string {
+  const cleaned = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (cleaned) return cleaned;
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
+
+export async function checkColabHealth(baseUrl?: string): Promise<ColabHealthInfo | null> {
+  const url = resolveColabBaseUrl(baseUrl);
+  if (!url) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`${url}/health`, {
+      headers: { 'ngrok-skip-browser-warning': 'true' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.provider === 'colab') {
+      return data as ColabHealthInfo;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch available models dynamically from provider API
  */
 export async function fetchAvailableModels(provider: AIProvider, apiKey: string): Promise<string[]> {
+  if (provider === 'colab') return DEFAULT_MODELS.colab;
   const cleanKey = apiKey.trim();
   if (!cleanKey) return DEFAULT_MODELS[provider];
 
@@ -295,21 +347,59 @@ async function callGeminiAudio(
   throw new Error(lastError || 'Gagal memproses audio dengan Gemini.');
 }
 
+function parseWhisperVerboseJson(data: any): {
+  result: string;
+  segments?: WhisperSegmentTiming[];
+} {
+  const parsedSegments: WhisperSegmentTiming[] = [];
+  if (Array.isArray(data?.segments)) {
+    for (const seg of data.segments) {
+      const cleanSegText = formatIntoSentenceLines(seg.text || '');
+      if (!cleanSegText) continue;
+      const lines = cleanSegText.split('\n').filter(Boolean);
+      const segStart = typeof seg.start === 'number' ? seg.start : 0;
+      const segEnd = typeof seg.end === 'number' ? seg.end : segStart + 2;
+      const dur = Math.max(0.4, segEnd - segStart);
+      lines.forEach((line, idx) => {
+        const subStart = segStart + (dur * idx) / lines.length;
+        const subEnd = segStart + (dur * (idx + 1)) / lines.length;
+        parsedSegments.push({
+          text: line,
+          startTime: Number(subStart.toFixed(1)),
+          endTime: Number(subEnd.toFixed(1)),
+        });
+      });
+    }
+  }
+
+  const finalResult =
+    parsedSegments.length > 0
+      ? parsedSegments.map((s) => s.text).join('\n')
+      : formatIntoSentenceLines(data?.text?.trim() || '');
+
+  return {
+    result: finalResult,
+    segments: parsedSegments.length > 0 ? parsedSegments : undefined,
+  };
+}
+
 /**
- * Call OpenAI-compatible API (Groq, OpenAI) for text
+ * Call OpenAI-compatible API (Groq, OpenAI, Colab Ollama proxy) for text
  */
 async function callOpenAICompatible(
   endpoint: string,
   apiKey: string,
   model: string,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  extraHeaders?: Record<string, string>
 ): Promise<string> {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
+      ...(extraHeaders || {}),
     },
     body: JSON.stringify({
       model: model,
@@ -335,7 +425,7 @@ async function callOpenAICompatible(
 }
 
 /**
- * Transcribe Audio using Whisper AI (Groq Whisper Large v3 Turbo / OpenAI Whisper / Gemini Audio)
+ * Transcribe Audio using Whisper AI (Colab GPU / Groq / OpenAI / Deepgram / Gemini)
  */
 export async function transcribeAudio(
   settings: AISettings,
@@ -343,7 +433,8 @@ export async function transcribeAudio(
   language: string = 'id-ID',
   contextPrompt?: string
 ): Promise<AIResponse> {
-  if (!settings.apiKey || !settings.apiKey.trim()) {
+  const isColab = settings.provider === 'colab';
+  if (!isColab && (!settings.apiKey || !settings.apiKey.trim())) {
     return {
       success: false,
       error: 'API Key belum diatur. Masukkan API Key di menu Pengaturan untuk mengaktifkan Whisper AI.',
@@ -357,7 +448,9 @@ export async function transcribeAudio(
     };
   }
 
-  const provider = detectProviderFromKey(settings.apiKey) || settings.provider;
+  const provider: AIProvider = isColab
+    ? 'colab'
+    : detectProviderFromKey(settings.apiKey) || settings.provider;
   const langCode = language.startsWith('id') ? 'id' : 'en';
 
   // Whisper decoder conditioning prompt: written as natural preceding sentences (NOT meta-instructions)
@@ -383,7 +476,48 @@ export async function transcribeAudio(
               : 'audio.webm');
 
   try {
-    if (provider === 'groq') {
+    if (provider === 'colab') {
+      const colabUrl = resolveColabBaseUrl(settings.baseUrl);
+      if (!colabUrl) {
+        throw new Error('URL server Colab GPU belum diisi di Pengaturan.');
+      }
+
+      const model =
+        settings.customModel && DEFAULT_MODELS.colab.includes(settings.customModel)
+          ? settings.customModel
+          : DEFAULT_MODELS.colab[0];
+
+      const formData = new FormData();
+      formData.append('file', audioBlob, fileName);
+      formData.append('model', model);
+      formData.append('language', langCode);
+      formData.append('response_format', 'verbose_json');
+      formData.append('temperature', '0');
+      formData.append('prompt', finalPrompt);
+
+      const response = await fetch(`${colabUrl}/v1/audio/transcriptions`, {
+        method: 'POST',
+        headers: {
+          'ngrok-skip-browser-warning': 'true',
+        },
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.detail || errorData.error?.message || `Colab Whisper error: ${response.status}`
+        );
+      }
+
+      const data = await response.json();
+      const parsed = parseWhisperVerboseJson(data);
+      return {
+        success: true,
+        result: parsed.result,
+        segments: parsed.segments,
+      };
+    } else if (provider === 'groq') {
       const formData = new FormData();
       formData.append('file', audioBlob, fileName);
       formData.append('model', 'whisper-large-v3-turbo');
@@ -406,36 +540,11 @@ export async function transcribeAudio(
       }
 
       const data = await response.json();
-      const parsedSegments: WhisperSegmentTiming[] = [];
-      if (Array.isArray(data.segments)) {
-        for (const seg of data.segments) {
-          const cleanSegText = formatIntoSentenceLines(seg.text || '');
-          if (!cleanSegText) continue;
-          const lines = cleanSegText.split('\n').filter(Boolean);
-          const segStart = typeof seg.start === 'number' ? seg.start : 0;
-          const segEnd = typeof seg.end === 'number' ? seg.end : segStart + 2;
-          const dur = Math.max(0.4, segEnd - segStart);
-          lines.forEach((line, idx) => {
-            const subStart = segStart + (dur * idx) / lines.length;
-            const subEnd = segStart + (dur * (idx + 1)) / lines.length;
-            parsedSegments.push({
-              text: line,
-              startTime: Number(subStart.toFixed(1)),
-              endTime: Number(subEnd.toFixed(1)),
-            });
-          });
-        }
-      }
-
-      const finalResult =
-        parsedSegments.length > 0
-          ? parsedSegments.map((s) => s.text).join('\n')
-          : formatIntoSentenceLines(data.text?.trim() || '');
-
+      const parsed = parseWhisperVerboseJson(data);
       return {
         success: true,
-        result: finalResult,
-        segments: parsedSegments.length > 0 ? parsedSegments : undefined,
+        result: parsed.result,
+        segments: parsed.segments,
       };
     } else if (provider === 'openai') {
       const formData = new FormData();
@@ -460,36 +569,11 @@ export async function transcribeAudio(
       }
 
       const data = await response.json();
-      const parsedSegments: WhisperSegmentTiming[] = [];
-      if (Array.isArray(data.segments)) {
-        for (const seg of data.segments) {
-          const cleanSegText = formatIntoSentenceLines(seg.text || '');
-          if (!cleanSegText) continue;
-          const lines = cleanSegText.split('\n').filter(Boolean);
-          const segStart = typeof seg.start === 'number' ? seg.start : 0;
-          const segEnd = typeof seg.end === 'number' ? seg.end : segStart + 2;
-          const dur = Math.max(0.4, segEnd - segStart);
-          lines.forEach((line, idx) => {
-            const subStart = segStart + (dur * idx) / lines.length;
-            const subEnd = segStart + (dur * (idx + 1)) / lines.length;
-            parsedSegments.push({
-              text: line,
-              startTime: Number(subStart.toFixed(1)),
-              endTime: Number(subEnd.toFixed(1)),
-            });
-          });
-        }
-      }
-
-      const finalResult =
-        parsedSegments.length > 0
-          ? parsedSegments.map((s) => s.text).join('\n')
-          : formatIntoSentenceLines(data.text?.trim() || '');
-
+      const parsed = parseWhisperVerboseJson(data);
       return {
         success: true,
-        result: finalResult,
-        segments: parsedSegments.length > 0 ? parsedSegments : undefined,
+        result: parsed.result,
+        segments: parsed.segments,
       };
     } else if (provider === 'deepgram') {
       const dgUrl = `https://api.deepgram.com/v1/listen?model=nova-2&language=${langCode}&smart_format=true&punctuate=true&diarize=true&utterances=true`;
@@ -563,7 +647,8 @@ export async function executeAITask(
   taskType: 'polish' | 'summarize' | 'actions' | 'speakers',
   transcriptText: string
 ): Promise<AIResponse> {
-  if (!settings.apiKey || !settings.apiKey.trim()) {
+  const isColab = settings.provider === 'colab';
+  if (!isColab && (!settings.apiKey || !settings.apiKey.trim())) {
     return {
       success: false,
       error: 'API Key belum diisi. Silakan masukkan API Key di menu Pengaturan.',
@@ -577,7 +662,9 @@ export async function executeAITask(
     };
   }
 
-  const provider = detectProviderFromKey(settings.apiKey) || settings.provider;
+  const provider: AIProvider = isColab
+    ? 'colab'
+    : detectProviderFromKey(settings.apiKey) || settings.provider;
 
   let promptInstruction = '';
   if (taskType === 'speakers') {
@@ -612,7 +699,20 @@ export async function executeAITask(
 
   try {
     let resultText = '';
-    if (provider === 'gemini') {
+    if (provider === 'colab') {
+      const colabUrl = resolveColabBaseUrl(settings.baseUrl);
+      if (!colabUrl) {
+        throw new Error('URL server Colab GPU belum diisi di Pengaturan.');
+      }
+      resultText = await callOpenAICompatible(
+        `${colabUrl}/v1/chat/completions`,
+        'colab',
+        'qwen2.5:7b',
+        'Kamu adalah asisten cerdas pemrosesan transkrip dialog Bahasa Indonesia.',
+        fullPrompt,
+        { 'ngrok-skip-browser-warning': 'true' }
+      );
+    } else if (provider === 'gemini') {
       const model = settings.customModel || 'gemini-1.5-flash';
       resultText = await callGemini(settings.apiKey.trim(), fullPrompt, model);
     } else if (provider === 'groq') {

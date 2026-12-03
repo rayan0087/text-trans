@@ -1,10 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { X, Key, ShieldCheck, ExternalLink, Save, CheckCircle2 } from 'lucide-react';
-import { 
-  type AIProvider, 
-  type AISettings, 
-  detectProviderFromKey, 
-  DEFAULT_MODELS 
+import {
+  X,
+  Key,
+  ShieldCheck,
+  ExternalLink,
+  Save,
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  AlertCircle,
+  Link2,
+} from 'lucide-react';
+import {
+  type AIProvider,
+  type AISettings,
+  type ColabHealthInfo,
+  detectProviderFromKey,
+  checkColabHealth,
+  resolveColabBaseUrl,
+  DEFAULT_MODELS,
 } from '../services/aiService';
 import { getSetting, setSetting } from '../db';
 
@@ -17,23 +31,35 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, onSaved }) => {
   const [provider, setProvider] = useState<AIProvider>('groq');
   const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [customModel, setCustomModel] = useState('large-v3-turbo');
+  const [testingColab, setTestingColab] = useState(false);
+  const [colabHealth, setColabHealth] = useState<ColabHealthInfo | null>(null);
+  const [colabTestError, setColabTestError] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      loadSettings();
+    if (!isOpen) return;
+    let active = true;
+    (async () => {
+      const saved = await getSetting<AISettings>('ai_settings', {
+        provider: 'groq',
+        apiKey: '',
+      });
+      if (!active) return;
+      const prov = saved.provider || 'groq';
+      setProvider(prov);
+      setApiKey(saved.apiKey || '');
+      setBaseUrl(saved.baseUrl || '');
+      setCustomModel(saved.customModel || DEFAULT_MODELS[prov][0]);
       setSavedSuccess(false);
-    }
+      setColabHealth(null);
+      setColabTestError('');
+    })();
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
-
-  const loadSettings = async () => {
-    const saved = await getSetting<AISettings>('ai_settings', {
-      provider: 'groq',
-      apiKey: '',
-    });
-    setProvider(saved.provider || 'groq');
-    setApiKey(saved.apiKey || '');
-  };
 
   const handleKeyChange = (val: string) => {
     setApiKey(val);
@@ -45,18 +71,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   const handleProviderSelect = (newProv: AIProvider) => {
     setProvider(newProv);
+    setColabHealth(null);
+    setColabTestError('');
+    if (newProv === 'colab') {
+      setCustomModel((prev) =>
+        DEFAULT_MODELS.colab.includes(prev) ? prev : DEFAULT_MODELS.colab[0]
+      );
+    }
+  };
+
+  const handleTestColab = async () => {
+    setTestingColab(true);
+    setColabTestError('');
+    setColabHealth(null);
+
+    const targetUrl = resolveColabBaseUrl(baseUrl);
+    const info = await checkColabHealth(targetUrl);
+    setTestingColab(false);
+
+    if (info) {
+      setColabHealth(info);
+      if (!baseUrl.trim() && targetUrl) {
+        setBaseUrl(targetUrl);
+      }
+    } else {
+      setColabTestError(
+        'Gagal terhubung ke server Colab GPU. Pastikan `bash colab/start_colab.sh` aktif dan URL sesuai.'
+      );
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const actualProvider = detectProviderFromKey(apiKey) || provider;
-    const settings: AISettings = {
-      provider: actualProvider,
-      apiKey: apiKey.trim(),
-      // Model otomatis dipilihkan yang paling direkomendasikan & tercepat
-      customModel: DEFAULT_MODELS[actualProvider][0],
-    };
-    await setSetting('ai_settings', settings);
+    if (provider === 'colab') {
+      const cleanUrl = resolveColabBaseUrl(baseUrl);
+      const selectedModel = DEFAULT_MODELS.colab.includes(customModel)
+        ? customModel
+        : DEFAULT_MODELS.colab[0];
+      const settings: AISettings = {
+        provider: 'colab',
+        apiKey: '',
+        baseUrl: cleanUrl,
+        customModel: selectedModel,
+      };
+      await setSetting('ai_settings', settings);
+    } else {
+      const actualProvider = detectProviderFromKey(apiKey) || provider;
+      const settings: AISettings = {
+        provider: actualProvider,
+        apiKey: apiKey.trim(),
+        baseUrl: baseUrl.trim() || undefined,
+        // Model otomatis dipilihkan yang paling direkomendasikan & tercepat
+        customModel: DEFAULT_MODELS[actualProvider][0],
+      };
+      await setSetting('ai_settings', settings);
+    }
     setSavedSuccess(true);
     if (onSaved) onSaved();
     setTimeout(() => {
@@ -69,6 +138,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   const getProviderInfo = () => {
     switch (provider) {
+      case 'colab':
+        return {
+          name: 'Google Colab GPU',
+          badge: 'CUDA Whisper Gratis (faster-whisper)',
+          link: 'https://colab.research.google.com/',
+          linkText: 'Buka Google Colab',
+          placeholder: 'https://xxxx.trycloudflare.com',
+          defaultModel: 'large-v3-turbo',
+        };
       case 'deepgram':
         return {
           name: 'Deepgram Nova-2',
@@ -109,16 +187,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   };
 
   const providerInfo = getProviderInfo();
-  const detected = detectProviderFromKey(apiKey);
+  const detected = provider === 'colab' ? null : detectProviderFromKey(apiKey);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fadeIn">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800 w-full max-w-lg overflow-hidden transition-colors">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-800 w-full max-w-xl overflow-hidden transition-colors">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70">
           <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 font-semibold text-lg">
             <Key className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <span>Pengaturan AI (Bring Your Own Key)</span>
+            <span>Pengaturan AI &amp; GPU Server</span>
           </div>
           <button
             onClick={onClose}
@@ -129,61 +207,161 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
         </div>
 
         {/* Modal Form */}
-        <form onSubmit={handleSave} className="p-6 space-y-5">
+        <form onSubmit={handleSave} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
           {/* Privacy Note */}
           <div className="flex items-start gap-3 p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900/50 rounded-xl text-xs text-emerald-800 dark:text-emerald-300">
             <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-emerald-900 dark:text-emerald-200">100% Aman & Terisolasi di Browser</p>
+              <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                100% Privat — API Key Lokal atau GPU Colab Pribadi
+              </p>
               <p className="mt-0.5 leading-relaxed">
-                API Key Anda hanya disimpan di IndexedDB browser Anda sendiri. Tidak ada server perantara yang merekam data atau suara Anda.
+                Pengaturan tersimpan di IndexedDB browser Anda sendiri. Pilih <strong>Colab GPU</strong> untuk transkrip Whisper CUDA tanpa API Key berbayar.
               </p>
             </div>
           </div>
 
-          {/* 1. API Key Input First */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                Tempelkan API Key Anda
-              </label>
-              <a
-                href={providerInfo.link}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
-              >
-                <span>{providerInfo.linkText}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => handleKeyChange(e.target.value)}
-              placeholder="Tempel kunci API Anda di sini (gsk_... / AIzaSy... / sk-...)"
-              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-mono"
-            />
-            {detected && (
-              <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-1.5 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Penyedia otomatis terdeteksi: <strong>{providerInfo.name}</strong></span>
-              </p>
-            )}
-            {!detected && apiKey.trim() && (
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                Pilih penyedia manual di bawah jika format tidak dikenali.
-              </p>
-            )}
-          </div>
+          {/* 1. Provider-Specific Configuration */}
+          {provider === 'colab' ? (
+            <div className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5 gap-2">
+                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    URL Server Google Colab
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setBaseUrl(window.location.origin)}
+                    className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Gunakan URL Tab Ini</span>
+                  </button>
+                </div>
+                <input
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://xxxx.trycloudflare.com"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-mono"
+                />
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                  Salin URL `https://*.trycloudflare.com` dari terminal Google Colab (`bash colab/start_colab.sh`).
+                </p>
+              </div>
 
-          {/* 2. Provider Selection Tabs (Optional / Override) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                    Model Whisper GPU
+                  </label>
+                  <select
+                    value={customModel}
+                    onChange={(e) => setCustomModel(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
+                  >
+                    {DEFAULT_MODELS.colab.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleTestColab}
+                  disabled={testingColab}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white rounded-xl text-xs font-semibold transition-all disabled:opacity-60"
+                >
+                  {testingColab ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Menguji GPU...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Cpu className="w-4 h-4 text-emerald-400" />
+                      <span>Tes Koneksi GPU</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {colabHealth && (
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-xl text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      Terhubung: {colabHealth.gpu_name || 'CPU Fallback'} ({colabHealth.device.toUpperCase()} / {colabHealth.compute_type})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                    Whisper: <strong>{colabHealth.whisper_model}</strong>
+                    {colabHealth.vram_total_mb ? ` • VRAM ${colabHealth.vram_total_mb} MB` : ''}
+                    {' • '}
+                    Ollama LLM:{' '}
+                    <strong>
+                      {colabHealth.ollama_available
+                        ? `Aktif (${colabHealth.ollama_models.join(', ') || 'ready'})`
+                        : 'Nonaktif (opsional --with-llm)'}
+                    </strong>
+                  </p>
+                </div>
+              )}
+
+              {colabTestError && (
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{colabTestError}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                  Tempelkan API Key Anda
+                </label>
+                <a
+                  href={providerInfo.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                >
+                  <span>{providerInfo.linkText}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => handleKeyChange(e.target.value)}
+                placeholder="Tempel kunci API Anda di sini (gsk_... / AIzaSy... / sk-...)"
+                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-mono"
+              />
+              {detected && (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mt-1.5 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Penyedia otomatis terdeteksi: <strong>{providerInfo.name}</strong></span>
+                </p>
+              )}
+              {!detected && apiKey.trim() && (
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                  Pilih penyedia manual di bawah jika format tidak dikenali.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* 2. Provider Selection Tabs */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
               Penyedia AI Aktif
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {[
+                { id: 'colab', label: 'Colab GPU', tag: 'CUDA Gratis' },
                 { id: 'deepgram', label: 'Deepgram', tag: 'Realtime WS' },
                 { id: 'groq', label: 'Groq Cloud', tag: 'Whisper Turbo' },
                 { id: 'gemini', label: 'Gemini', tag: 'Gratis' },
@@ -200,9 +378,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                   }`}
                 >
                   <span>{item.label}</span>
-                  <span className={`text-[10px] mt-0.5 px-1.5 py-0.2 rounded-full ${
-                    provider === item.id ? 'bg-indigo-200 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 font-semibold' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                  }`}>
+                  <span
+                    className={`text-[10px] mt-0.5 px-1.5 py-0.2 rounded-full ${
+                      provider === item.id
+                        ? 'bg-indigo-200 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 font-semibold'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
                     {item.tag}
                   </span>
                 </button>
@@ -214,7 +396,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
           <div className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-xl text-xs text-slate-600 dark:text-slate-300">
             <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>
-              Model otomatis di-set ke opsi tercepat & terakurat (<strong>{provider === 'deepgram' ? 'Deepgram Nova-2 WebSocket Realtime' : provider === 'groq' ? 'Whisper Large v3 Turbo & LLaMA 3.3 70B' : provider === 'gemini' ? 'Gemini 1.5 Flash' : 'GPT-4o Mini & Whisper'}</strong>).
+              Model aktif:{' '}
+              <strong>
+                {provider === 'colab'
+                  ? `Colab GPU faster-whisper (${customModel}) + WebSocket Realtime`
+                  : provider === 'deepgram'
+                    ? 'Deepgram Nova-2 WebSocket Realtime'
+                    : provider === 'groq'
+                      ? 'Whisper Large v3 Turbo & LLaMA 3.3 70B'
+                      : provider === 'gemini'
+                        ? 'Gemini 1.5 Flash'
+                        : 'GPT-4o Mini & Whisper'}
+              </strong>
             </span>
           </div>
 

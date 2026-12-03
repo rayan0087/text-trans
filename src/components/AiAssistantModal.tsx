@@ -48,8 +48,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       apiKey: '',
     });
 
-    if (!settings.apiKey) {
-      setErrorMsg('API Key AI belum diatur. Silakan atur API Key gratis di menu Pengaturan.');
+    if (settings.provider !== 'colab' && !settings.apiKey) {
+      setErrorMsg('API Key AI belum diatur. Silakan atur API Key gratis atau aktifkan Colab GPU di menu Pengaturan.');
       return;
     }
 
@@ -98,7 +98,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             </div>
             <div>
               <h3 className="font-semibold text-slate-800 text-base">Asisten AI Transkrip</h3>
-              <p className="text-xs text-slate-500">Deteksi pembicara, rapikan teks, ringkas, & action items (Gemini / Groq / OpenAI)</p>
+              <p className="text-xs text-slate-500">Deteksi pembicara, rapikan teks, ringkas, &amp; action items (Colab GPU / Gemini / Groq / OpenAI)</p>
             </div>
           </div>
           <button
@@ -170,7 +170,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 <span>{errorMsg}</span>
               </div>
-              {errorMsg.includes('API Key') && (
+              {(errorMsg.includes('API Key') || errorMsg.includes('Colab')) && (
                 <button
                   onClick={() => {
                     onClose();

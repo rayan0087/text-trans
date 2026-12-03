@@ -56,6 +56,31 @@ Hasil build siap di-*deploy* di folder `dist/` ke platform statis mana pun (sepe
 
 ---
 
+## ⚡ Menjalankan di GPU Google Colab (Via Terminal)
+
+Aplikasi ini mendukung eksekusi **Whisper CUDA (`faster-whisper` float16)** gratis di GPU Google Colab (mis. Tesla T4) melalui **Colab Terminal**, lengkap dengan WebSocket real-time streaming, transkripsi file audio, dan opsional Ollama LLM lokal untuk ringkasan/perapian teks.
+
+1. Pastikan Runtime Colab sudah diset ke **GPU** (`Runtime -> Change runtime type -> T4 GPU`).
+2. Buka **Terminal** di Google Colab, lalu clone branch `triadi` (atau repo Anda):
+   ```bash
+   git clone -b triadi <URL_REPO_ANDA> /content/text-trans
+   cd /content/text-trans
+   ```
+3. Jalankan script launcher satu perintah:
+   ```bash
+   # Mode transkrip Whisper GPU saja (paling ringan & cepat)
+   bash colab/start_colab.sh
+
+   # Opsional: sertakan Ollama LLM lokal (qwen2.5:7b) untuk Asisten AI tanpa API Key eksternal
+   bash colab/start_colab.sh --with-llm
+
+   # Opsi lain: pilih model Whisper (default: large-v3-turbo)
+   bash colab/start_colab.sh --model medium
+   ```
+4. Buka URL HTTPS Cloudflare Tunnel (`https://xxxx.trycloudflare.com`) yang tampil di terminal menggunakan Google Chrome / Edge. Mode **Colab GPU** akan aktif otomatis sehingga mikrofon browser bisa langsung dipakai merekam secara real-time.
+
+---
+
 ## 💡 Catatan Kompatibilitas Browser
 
 Web Speech API (`webkitSpeechRecognition`) berjalan optimal pada browser berbasis Chromium:

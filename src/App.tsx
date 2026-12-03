@@ -1,11 +1,18 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getSetting, type TranscriptRecord, type TranscriptLineTiming } from './db';
+import { db, getSetting, setSetting, type TranscriptRecord, type TranscriptLineTiming } from './db';
 import { SpeechService, type SpeechState } from './services/speechRecognition';
 import { DeepgramStreamingService } from './services/deepgramStream';
+import { ColabStreamingService } from './services/colabStream';
 import { AudioRecorderService } from './services/audioRecorder';
 import { splitAudioFileForWhisper } from './services/audioChunker';
-import { transcribeAudio, detectProviderFromKey, type AISettings } from './services/aiService';
+import {
+  transcribeAudio,
+  detectProviderFromKey,
+  checkColabHealth,
+  resolveColabBaseUrl,
+  type AISettings,
+} from './services/aiService';
 import { Sidebar } from './components/Sidebar';
 import { RecordingControls, type TranscriptionEngine } from './components/RecordingControls';
 import { TranscriptEditor } from './components/TranscriptEditor';
@@ -104,8 +111,9 @@ export function App() {
   // Service References
   const speechServiceRef = useRef<SpeechService | null>(null);
   const deepgramServiceRef = useRef<DeepgramStreamingService | null>(null);
+  const colabServiceRef = useRef<ColabStreamingService | null>(null);
   const audioRecorderRef = useRef<AudioRecorderService | null>(null);
-  const activeLiveModeRef = useRef<'deepgram' | 'browser'>('browser');
+  const activeLiveModeRef = useRef<'colab' | 'deepgram' | 'browser'>('browser');
 
   // Audio Timing & Refs
   const audioBlobRef = useRef<Blob | null>(null);
@@ -332,6 +340,69 @@ export function App() {
     setEngine('whisper');
   }, []);
 
+  // Auto-detect Colab GPU backend when served directly from Colab tunnel
+  useEffect(() => {
+    let cancelled = false;
+    const detectColabBackend = async () => {
+      const health = await checkColabHealth(window.location.origin);
+      if (cancelled || health?.provider !== 'colab') return;
+
+      const saved = await getSetting<AISettings>('ai_settings', {
+        provider: 'groq',
+        apiKey: '',
+      });
+
+      const shouldAutoActivate =
+        (!saved.apiKey?.trim() && saved.provider !== 'colab') ||
+        (saved.provider === 'colab' &&
+          (!saved.baseUrl ||
+            (saved.baseUrl !== window.location.origin &&
+              window.location.hostname.endsWith('.trycloudflare.com'))));
+
+      if (shouldAutoActivate) {
+        await setSetting<AISettings>('ai_settings', {
+          provider: 'colab',
+          apiKey: '',
+          baseUrl: window.location.origin,
+          customModel: health.whisper_model || 'large-v3-turbo',
+        });
+      }
+    };
+
+    detectColabBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Initialize Colab GPU Real-Time WebSocket Streaming Service
+  useEffect(() => {
+    colabServiceRef.current = new ColabStreamingService({
+      onFinalTranscript: (text, startSec, endSec) => {
+        interimSpeechRef.current = '';
+        setInterimContent('');
+        commitUtterance(text, false, startSec, endSec);
+      },
+      onInterimTranscript: (text) => {
+        const cleaned = cleanSpeechTerms(text);
+        setInterimContent(cleaned);
+        interimSpeechRef.current = cleaned;
+      },
+      onStateChange: (state) => {
+        if (activeLiveModeRef.current === 'colab') {
+          setSpeechState(state);
+        }
+      },
+      onError: (errMsg) => {
+        console.warn('Colab stream error:', errMsg);
+      },
+    });
+
+    return () => {
+      colabServiceRef.current?.stop();
+    };
+  }, [commitUtterance]);
+
   // Initialize Deepgram Real-Time WebSocket Streaming Service
   useEffect(() => {
     deepgramServiceRef.current = new DeepgramStreamingService({
@@ -457,7 +528,33 @@ export function App() {
       provider: 'groq',
       apiKey: '',
     });
-    const effectiveProvider = detectProviderFromKey(settings.apiKey || '') || settings.provider;
+    const effectiveProvider =
+      settings.provider === 'colab'
+        ? 'colab'
+        : detectProviderFromKey(settings.apiKey || '') || settings.provider;
+
+    // Mode 0: Google Colab GPU WebSocket Streaming (faster-whisper CUDA)
+    if (effectiveProvider === 'colab') {
+      try {
+        const colabUrl = resolveColabBaseUrl(settings.baseUrl);
+        const stream = await audioRecorderRef.current?.start();
+        if (stream && colabServiceRef.current && colabUrl) {
+          activeLiveModeRef.current = 'colab';
+          const connected = await colabServiceRef.current.start(
+            colabUrl,
+            stream,
+            language,
+            settings.customModel || 'large-v3-turbo'
+          );
+          if (connected) {
+            return;
+          }
+          console.warn('Colab WebSocket failed, falling back to lightweight live mode.');
+        }
+      } catch (err) {
+        console.warn('Colab start error, falling back:', err);
+      }
+    }
 
     // Mode 1: Deepgram True Real-Time WebSocket Streaming (~250ms, Zoom-level)
     if (effectiveProvider === 'deepgram' && settings.apiKey?.trim()) {
@@ -494,7 +591,9 @@ export function App() {
   };
 
   const handlePause = async () => {
-    if (activeLiveModeRef.current === 'deepgram') {
+    if (activeLiveModeRef.current === 'colab') {
+      colabServiceRef.current?.pause();
+    } else if (activeLiveModeRef.current === 'deepgram') {
       deepgramServiceRef.current?.pause();
     } else {
       speechServiceRef.current?.pause();
@@ -504,7 +603,9 @@ export function App() {
   };
 
   const handleResume = () => {
-    if (activeLiveModeRef.current === 'deepgram') {
+    if (activeLiveModeRef.current === 'colab') {
+      colabServiceRef.current?.resume();
+    } else if (activeLiveModeRef.current === 'deepgram') {
       deepgramServiceRef.current?.resume();
     } else {
       speechServiceRef.current?.resume();
@@ -519,7 +620,9 @@ export function App() {
       commitUtterance(remainingSpeech);
     }
 
-    if (activeLiveModeRef.current === 'deepgram') {
+    if (activeLiveModeRef.current === 'colab') {
+      await colabServiceRef.current?.stop();
+    } else if (activeLiveModeRef.current === 'deepgram') {
       deepgramServiceRef.current?.stop();
     } else {
       speechServiceRef.current?.stop();
@@ -552,17 +655,17 @@ export function App() {
 
   /**
    * Upload Audio File Transcription Handler with Automatic 16kHz Mono Chunking
-   * Works with Deepgram, Groq Whisper, OpenAI Whisper, and Gemini Audio.
+   * Works with Colab GPU, Deepgram, Groq Whisper, OpenAI Whisper, and Gemini Audio.
    */
   const handleUploadAudio = async (file: File) => {
     const settings = await getSetting<AISettings>('ai_settings', {
       provider: 'groq',
       apiKey: '',
     });
-    if (!settings.apiKey || !settings.apiKey.trim()) {
+    if (settings.provider !== 'colab' && (!settings.apiKey || !settings.apiKey.trim())) {
       setIsSettingsOpen(true);
       alert(
-        'Untuk mentranskripsi file rekaman audio, dibutuhkan API Key (Deepgram / Groq / OpenAI / Gemini). Silakan masukkan API Key Anda di Pengaturan.'
+        'Untuk mentranskripsi file rekaman audio, dibutuhkan API Key (Deepgram / Groq / OpenAI / Gemini) atau mode Colab GPU. Silakan atur di Pengaturan.'
       );
       return;
     }
@@ -695,6 +798,7 @@ export function App() {
       await persistTranscript();
     }
     if (speechState !== 'idle') {
+      colabServiceRef.current?.stop();
       deepgramServiceRef.current?.stop();
       speechServiceRef.current?.stop();
       audioRecorderRef.current?.stop();
@@ -716,6 +820,7 @@ export function App() {
 
   const handleSelectTranscript = (id: number) => {
     if (speechState !== 'idle') {
+      colabServiceRef.current?.stop();
       deepgramServiceRef.current?.stop();
       speechServiceRef.current?.stop();
       audioRecorderRef.current?.stop();
