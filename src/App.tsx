@@ -352,12 +352,19 @@ export function App() {
         apiKey: '',
       });
 
+      const isTunnelOrigin = [
+        '.trycloudflare.com',
+        '.ngrok-free.app',
+        '.ngrok-free.dev',
+        '.ngrok.app',
+        '.ngrok.io',
+      ].some((suffix) => window.location.hostname.endsWith(suffix));
+
       const shouldAutoActivate =
         (!saved.apiKey?.trim() && saved.provider !== 'colab') ||
         (saved.provider === 'colab' &&
           (!saved.baseUrl ||
-            (saved.baseUrl !== window.location.origin &&
-              window.location.hostname.endsWith('.trycloudflare.com'))));
+            (saved.baseUrl !== window.location.origin && isTunnelOrigin)));
 
       if (shouldAutoActivate) {
         await setSetting<AISettings>('ai_settings', {

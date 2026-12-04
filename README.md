@@ -79,6 +79,12 @@ Aplikasi ini mendukung eksekusi **Whisper CUDA (`faster-whisper` float16)** grat
    ```
 4. Buka URL HTTPS Cloudflare Tunnel (`https://xxxx.trycloudflare.com`) yang tampil di terminal menggunakan Google Chrome / Edge. Mode **Colab GPU** akan aktif otomatis sehingga mikrofon browser bisa langsung dipakai merekam secara real-time.
 
+### Alternatif via Notebook Colab + Ngrok Static Domain
+Jika ingin menjalankan lewat Google Colab Notebook dengan domain statis Ngrok (`https://perfect-turkey-broadly.ngrok-free.app`):
+1. Buka file [`colab/transkrip_kilat_ngrok.ipynb`](colab/transkrip_kilat_ngrok.ipynb) di Google Colab dan pastikan Runtime diset ke **T4 GPU**.
+2. Jalankan cell 1–4 secara berurutan, lalu masukkan `NGROK_AUTHTOKEN` Anda (lewat **Colab Secrets** bernama `NGROK_AUTHTOKEN` atau input prompt pada Cell 4).
+3. Akses langsung `https://perfect-turkey-broadly.ngrok-free.app` di Google Chrome / Edge.
+
 ---
 
 ## 💡 Catatan Kompatibilitas Browser

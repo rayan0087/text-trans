@@ -242,11 +242,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                   type="url"
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="https://xxxx.trycloudflare.com"
+                  placeholder="https://xxxx.trycloudflare.com atau https://perfect-turkey-broadly.ngrok-free.app"
                   className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all font-mono"
                 />
                 <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                  Salin URL `https://*.trycloudflare.com` dari terminal Google Colab (`bash colab/start_colab.sh`).
+                  Salin URL Cloudflare Tunnel (`https://*.trycloudflare.com`) atau domain Ngrok (`https://perfect-turkey-broadly.ngrok-free.app`) dari Google Colab.
                 </p>
               </div>
 
